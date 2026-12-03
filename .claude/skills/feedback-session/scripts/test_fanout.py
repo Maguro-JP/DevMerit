@@ -174,6 +174,25 @@ class RecordAndStatus(unittest.TestCase):
         rows = json.loads(f.read_text(encoding="utf-8"))["sessions"]
         self.assertEqual([(r["id"], r["title"], r["model"]) for r in rows], [("s1", "FB repo A", "m2")])
 
+    def test_save_state_survives_a_crash_mid_write(self):
+        # 書いている途中で落ちても、前の状態ファイルは壊れない（別のファイルに書いてから差し替える）
+        fanout.save_state("owner/repo", {"repo": "owner/repo", "sessions": [{"id": "a"}]})
+        f = fanout.state_file("owner/repo")
+        before = f.read_text(encoding="utf-8")
+        orig = Path.write_text
+
+        def boom(self, data, **kw):
+            orig(self, "{", **kw)
+            raise OSError("crash")
+
+        Path.write_text = boom
+        try:
+            with self.assertRaises(OSError):
+                fanout.save_state("owner/repo", {"repo": "owner/repo", "sessions": []})
+        finally:
+            Path.write_text = orig
+        self.assertEqual(f.read_text(encoding="utf-8"), before)
+
     def test_status(self):
         for sid in ("run", "done", "failed", "stuck", "unseen"):
             fanout.record("owner/repo", sid, f"FB repo {sid}")

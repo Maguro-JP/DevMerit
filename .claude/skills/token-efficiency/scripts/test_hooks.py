@@ -74,6 +74,30 @@ class StateFile(Base):
         self.assertIn("additionalContext", self.run_hook("efficiency_core").stdout)
 
 
+class DepthRequest(Base):
+    def run_with_payload(self, payload):
+        e = dict(os.environ, HOME=str(self.homedir))
+        e.pop("TOKEN_EFFICIENCY_OFF", None)
+        e.pop("TOKEN_EFFICIENCY_STATE", None)
+        return subprocess.run([sys.executable, "-I", str(HOOKS / "efficiency_core.py")],
+                              input=json.dumps(payload, ensure_ascii=False),
+                              capture_output=True, text=True, timeout=60, env=e)
+
+    def context_of(self, r):
+        return json.loads(r.stdout)["hookSpecificOutput"]["additionalContext"]
+
+    def test_prompt_field_drives_depth_override(self):
+        # UserPromptSubmit の入力は prompt という名前で来る。詳しく頼んだら歯止めを外す文が出る
+        r = self.run_with_payload({"hook_event_name": "UserPromptSubmit", "session_id": "s1", "prompt": "詳しく説明して"})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("ユーザーが詳しさを求めている", self.context_of(r))
+
+    def test_user_input_field_is_not_the_prompt(self):
+        r = self.run_with_payload({"hook_event_name": "UserPromptSubmit", "session_id": "s1", "user_input": "詳しく説明して"})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("ユーザーが詳しさを求めている", self.context_of(r))
+
+
 class Crash(Base):
     def broken_copy(self):
         """入力を読む所で必ず落ちる _state.py を持つ、フックのコピー。"""

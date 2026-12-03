@@ -307,7 +307,13 @@ def load_state(repo: str) -> dict:
 def save_state(repo: str, st: dict) -> None:
     f = state_file(repo)
     f.parent.mkdir(parents=True, exist_ok=True)
-    f.write_text(json.dumps(st, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    tmp = f.parent / (f.name + ".tmp")
+    try:
+        tmp.write_text(json.dumps(st, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+        os.replace(tmp, f)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def record(repo: str, session_id: str, title: str = "", model: str = "", tags=(), branch: str = "", archived: bool = False, now: str = "") -> dict:
