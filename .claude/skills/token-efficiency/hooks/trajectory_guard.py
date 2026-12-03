@@ -58,8 +58,13 @@ def _check_read(event: dict, state: dict, turn: int, prompt_id: str):
 
     offset = tool_input.get("offset")
     limit = tool_input.get("limit")
-    start = int(offset) if offset else 1
-    end = start + int(limit) - 1 if limit else WHOLE_FILE
+    try:
+        start = int(offset) if offset else 1
+        end = start + int(limit) - 1 if limit else WHOLE_FILE
+    except (TypeError, ValueError):
+        # offset/limit が数値でないときは、全体を読んだものとして記録する。読み自体は起きているので、
+        # ここで落ちて読みの記録ごと失うより、範囲を広めに取って残す方が守りになる。
+        start, end = 1, WHOLE_FILE
 
     edited_in = state["edited"].get(path)
     if edited_in and edited_in == prompt_id:

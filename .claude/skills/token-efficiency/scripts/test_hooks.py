@@ -132,5 +132,38 @@ class Crash(Base):
             self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""), name)
 
 
+class TrajectoryReadRange(Base):
+    def run_read(self, tool_input, session="s1"):
+        payload = {"hook_event_name": "PostToolUse", "session_id": session, "tool_name": "Read",
+                   "tool_input": tool_input, "tool_response": {"text": "a\nb"}}
+        e = dict(os.environ, HOME=str(self.homedir))
+        e.pop("TOKEN_EFFICIENCY_OFF", None)
+        e.pop("TOKEN_EFFICIENCY_STATE", None)
+        return subprocess.run([sys.executable, "-I", str(HOOKS / "trajectory_guard.py")],
+                              input=json.dumps(payload, ensure_ascii=False),
+                              capture_output=True, text=True, timeout=60, env=e)
+
+    def reads(self):
+        return json.loads((self.state / "s1.json").read_text(encoding="utf-8"))["reads"]
+
+    def test_non_numeric_offset_and_limit_do_not_drop_the_read(self):
+        # offset/limit が数値でない値で来ても、読みの記録ごと落とさない
+        for tool_input in ({"file_path": "/x/foo.py", "offset": "abc", "limit": "10"},
+                           {"file_path": "/x/foo.py", "offset": "5", "limit": "xyz"},
+                           {"file_path": "/x/foo.py", "offset": "abc", "limit": "xyz"}):
+            r = self.run_read(tool_input)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(r.stderr, "", tool_input)
+            self.assertIn("/x/foo.py", self.reads(), tool_input)
+        self.assertEqual([m for m in self.metrics() if m.get("event") == "hook_error"], [])
+
+    def test_numeric_string_offset_and_limit_still_work(self):
+        r = self.run_read({"file_path": "/x/foo.py", "offset": "10", "limit": "5"})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.reads()["/x/foo.py"], [[10, 14, 0]])
+        r = self.run_read({"file_path": "/x/foo.py", "offset": "10", "limit": "5"})
+        self.assertIn("additionalContext", r.stdout)  # 同じ範囲の読み直しは今までどおり知らせる
+
+
 if __name__ == "__main__":
     unittest.main()
