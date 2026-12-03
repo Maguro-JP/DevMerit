@@ -91,6 +91,20 @@ class Reread(unittest.TestCase):
         rows = [user("直して"), use("Bash", command="git diff --cached -- a.md"), result("+y"), use("Bash", command="git commit -q -m x"), result(), text("★\n❕ 疑い: push はまだ。")]
         self.assertEqual(self.run_hook(rows)[0], 0)
 
+    def test_notification_does_not_reset_turn(self):
+        # 通知は人の発言ではない。通知で編集の記録が消えると、読み直し無しでも通ってしまう
+        for notice in ("Stop hook feedback:\n読み直していない",
+                       "<task-notification>\n<status>completed</status>\n</task-notification>"):
+            rows = [user("直して"), use("Edit", file_path="a.md", old_string="x", new_string="y"), result(),
+                    user(notice), text("★ 直しました。")]
+            code, err = self.run_hook(rows)
+            self.assertEqual(code, 2, (notice, err))
+            self.assertIn("読み直していない", err)
+        # 人の新しい発言では記録が区切られる（従来どおり）
+        rows = [user("直して"), use("Edit", file_path="a.md", old_string="x", new_string="y"), result(),
+                user("別の話"), text("★ 1 件です。")]
+        self.assertEqual(self.run_hook(rows)[0], 0)
+
     def test_no_edit_honest_and_off_pass(self):
         rows = [user("見て"), use("Bash", command="ls"), result("a"), text("★ 1 件です。")]
         self.assertEqual(self.run_hook(rows)[0], 0)

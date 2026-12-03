@@ -28,6 +28,9 @@ def text_of(c) -> str:
     return "\n".join(x.get("text", "") for x in c if isinstance(x, dict) and x.get("type") == "text")
 
 
+NOT_HUMAN = re.compile(r"^\s*(?:Stop hook feedback|\[SYSTEM NOTIFICATION|<task-notification>|\[escaped: system-reminder>|<wake reason=)")
+
+
 def this_turn_texts(path: str):
     """最後の人の発言から後の、自分の文。ツールの結果は人の発言に数えない。"""
     texts = []
@@ -39,6 +42,8 @@ def this_turn_texts(path: str):
         c = e.get("message", {}).get("content", [])
         if e.get("type") == "user":
             if isinstance(c, str) or not any(isinstance(x, dict) and x.get("type") == "tool_result" for x in c):
+                if NOT_HUMAN.search(text_of(c)):
+                    continue  # 通知や差し戻しは人の発言ではない。ターンの始まりに数えず、文も消さない
                 texts = []
             continue
         if e.get("type") == "assistant":

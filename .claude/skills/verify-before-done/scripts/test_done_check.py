@@ -158,6 +158,47 @@ class DoneCheck(unittest.TestCase):
                      "❔ 通ったらマージしてよいですか。確認の後で出します。"):    # ❔ の行
             self.assertEqual(self.run_hook(line, tools=())[0], 0, line)
 
+    # 通知・差し戻しは人の発言ではない（ターンの証拠を消さない）
+    def run_rows(self, rows):
+        t = self.dir / "t.jsonl"
+        t.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n", encoding="utf-8")
+        env = dict(os.environ, DONE_CHECK_STATE=str(self.dir / "state"))
+        env.pop("DONE_CHECK_OFF", None)
+        r = subprocess.run([sys.executable, "-I", str(HOOK)],
+                           input=json.dumps({"transcript_path": str(t), "session_id": "s1"}),
+                           capture_output=True, text=True, env=env)
+        return r.returncode, r.stderr
+
+    def test_notification_does_not_reset_turn_evidence(self):
+        notices = [
+            "Stop hook feedback:\n根拠が無いので差し戻す",
+            "<task-notification>\n<status>completed</status>\n</task-notification>",
+            "[SYSTEM NOTIFICATION - NOT USER INPUT] 裏の仕事が終わった",
+            [{"type": "text", "text": "<task-notification>\n<status>completed</status>"}],
+        ]
+        for notice in notices:
+            rows = [
+                {"type": "user", "message": {"content": "直して"}},
+                {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Edit", "input": {}}]}},
+                {"type": "user", "message": {"content": [{"type": "tool_result", "content": "ok"}]}},
+                {"type": "user", "message": {"content": notice}},
+                {"type": "assistant", "message": {"content": [{"type": "text", "text": "❕ 直しました。docs/a.md"}]}},
+            ]
+            code, err = self.run_rows(rows)
+            self.assertEqual(code, 0, (notice, err))
+
+    def test_real_user_message_still_resets_turn(self):
+        rows = [
+            {"type": "user", "message": {"content": "直して"}},
+            {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Edit", "input": {}}]}},
+            {"type": "user", "message": {"content": [{"type": "tool_result", "content": "ok"}]}},
+            {"type": "user", "message": {"content": "別のことも直して"}},
+            {"type": "assistant", "message": {"content": [{"type": "text", "text": "❕ 直しました。docs/a.md"}]}},
+        ]
+        code, err = self.run_rows(rows)
+        self.assertEqual(code, 2)
+        self.assertIn("書き込むツール", err)
+
     def test_stop_hook_active_passes(self):
         self.assertEqual(self.run_hook("直しました。", active=True)[0], 0)
 

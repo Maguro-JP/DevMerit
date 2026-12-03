@@ -12,7 +12,8 @@ mark=""; for f in .claude/feedback-session .claude/quiet; do [ -f "$f" ] && { ma
 [ -n "$mark" ] || exit 0
 topic="$(head -1 "$mark" 2>/dev/null || true)"
 python3 - "$input" "$topic" <<'PY'
-import json, sys
+import json, re, sys
+NOT_HUMAN = re.compile(r"^\s*(?:Stop hook feedback|\[SYSTEM NOTIFICATION|<task-notification>|\[escaped: system-reminder>|<wake reason=)")
 try:
     d = json.loads(sys.argv[1]); path = d.get("transcript_path")
 except Exception:
@@ -31,6 +32,9 @@ try:
         if e.get("type") == "user":
             # ツールの結果も user として入る。人（か Routine）の発言だけで区切る
             if isinstance(c, str) or not any(isinstance(x, dict) and x.get("type") == "tool_result" for x in c):
+                plain = c if isinstance(c, str) else "\n".join(x.get("text", "") for x in c if isinstance(x, dict) and x.get("type") == "text")
+                if NOT_HUMAN.search(plain):
+                    continue  # 通知や差し戻しは人の発言ではない。ターンの始まりに数えず、文も消さない
                 texts = []
             continue
         if e.get("type") != "assistant":
