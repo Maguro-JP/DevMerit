@@ -4,12 +4,13 @@
 # 漢字は日本語と中国語で重なるので、確実に判定できるハングルだけを見る。
 set -uo pipefail
 input="$(cat)"
-case "$input" in *'"stop_hook_active":true'*) exit 0;; esac
 python3 - "$input" <<'PY'
 import json, re, sys
 try:
     d = json.loads(sys.argv[1]); path = d.get("transcript_path")
 except Exception:
+    sys.exit(0)
+if d.get("stop_hook_active"):
     sys.exit(0)
 if not path:
     sys.exit(0)
