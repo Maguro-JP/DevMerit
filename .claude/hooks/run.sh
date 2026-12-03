@@ -15,5 +15,6 @@ shift
 [ -f "$f" ] || exit 0
 case "$f" in
   *.py) exec python3 "$f" "$@" ;;
+  *.sh) exec bash "$f" "$@" ;;
   *)    exec "$f" "$@" ;;
 esac
