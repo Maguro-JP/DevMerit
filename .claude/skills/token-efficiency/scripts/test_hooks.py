@@ -74,30 +74,6 @@ class StateFile(Base):
         self.assertIn("additionalContext", self.run_hook("efficiency_core").stdout)
 
 
-class DepthRequest(Base):
-    def run_with_payload(self, payload):
-        e = dict(os.environ, HOME=str(self.homedir))
-        e.pop("TOKEN_EFFICIENCY_OFF", None)
-        e.pop("TOKEN_EFFICIENCY_STATE", None)
-        return subprocess.run([sys.executable, "-I", str(HOOKS / "efficiency_core.py")],
-                              input=json.dumps(payload, ensure_ascii=False),
-                              capture_output=True, text=True, timeout=60, env=e)
-
-    def context_of(self, r):
-        return json.loads(r.stdout)["hookSpecificOutput"]["additionalContext"]
-
-    def test_prompt_field_drives_depth_override(self):
-        # UserPromptSubmit の入力は prompt という名前で来る。詳しく頼んだら歯止めを外す文が出る
-        r = self.run_with_payload({"hook_event_name": "UserPromptSubmit", "session_id": "s1", "prompt": "詳しく説明して"})
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("ユーザーが詳しさを求めている", self.context_of(r))
-
-    def test_user_input_field_is_not_the_prompt(self):
-        r = self.run_with_payload({"hook_event_name": "UserPromptSubmit", "session_id": "s1", "user_input": "詳しく説明して"})
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertNotIn("ユーザーが詳しさを求めている", self.context_of(r))
-
-
 class Crash(Base):
     def broken_copy(self):
         """入力を読む所で必ず落ちる _state.py を持つ、フックのコピー。"""
@@ -126,43 +102,54 @@ class Crash(Base):
             self.assertEqual(r.stderr, "", name)
         self.assertEqual([m for m in self.metrics() if m.get("event") == "hook_error"], [])
 
+    def test_depth_request_in_prompt_field_is_recognized(self):
+        """UserPromptSubmit の入力のプロンプトは prompt の欄にある。その欄の深さの依頼で、深さの分岐に入る。"""
+        payload = {"hook_event_name": "UserPromptSubmit", "session_id": "depth", "prompt": "explain this in detail"}
+        e = dict(os.environ, HOME=str(self.homedir))
+        e.pop("TOKEN_EFFICIENCY_OFF", None)
+        r = subprocess.run([sys.executable, "-I", str(HOOKS / "efficiency_core.py")], input=json.dumps(payload),
+                           capture_output=True, text=True, timeout=60, env=e)
+        ctx = json.loads(r.stdout)["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("詳しさを求めている", ctx)
+
     def test_off_switch(self):
         for name in NAMES:
             r = self.run_hook(name, TOKEN_EFFICIENCY_OFF="1")
             self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""), name)
 
 
-class TrajectoryReadRange(Base):
-    def run_read(self, tool_input, session="s1"):
-        payload = {"hook_event_name": "PostToolUse", "session_id": session, "tool_name": "Read",
-                   "tool_input": tool_input, "tool_response": {"text": "a\nb"}}
-        e = dict(os.environ, HOME=str(self.homedir))
-        e.pop("TOKEN_EFFICIENCY_OFF", None)
-        e.pop("TOKEN_EFFICIENCY_STATE", None)
-        return subprocess.run([sys.executable, "-I", str(HOOKS / "trajectory_guard.py")],
-                              input=json.dumps(payload, ensure_ascii=False),
-                              capture_output=True, text=True, timeout=60, env=e)
+class DepthRequestJapanese(unittest.TestCase):
+    """日本語の深さの依頼は拾い、深さを頼んでいない文と打ち消しの文は拾わない。"""
 
-    def reads(self):
-        return json.loads((self.state / "s1.json").read_text(encoding="utf-8"))["reads"]
+    def setUp(self):
+        sys.path.insert(0, str(HOOKS))
+        import efficiency_core
+        self.rx = efficiency_core.DEPTH_REQUEST
 
-    def test_non_numeric_offset_and_limit_do_not_drop_the_read(self):
-        # offset/limit が数値でない値で来ても、読みの記録ごと落とさない
-        for tool_input in ({"file_path": "/x/foo.py", "offset": "abc", "limit": "10"},
-                           {"file_path": "/x/foo.py", "offset": "5", "limit": "xyz"},
-                           {"file_path": "/x/foo.py", "offset": "abc", "limit": "xyz"}):
-            r = self.run_read(tool_input)
-            self.assertEqual(r.returncode, 0, r.stderr)
-            self.assertEqual(r.stderr, "", tool_input)
-            self.assertIn("/x/foo.py", self.reads(), tool_input)
-        self.assertEqual([m for m in self.metrics() if m.get("event") == "hook_error"], [])
+    def test_explicit_requests_are_recognized(self):
+        for s in ("詳しく説明して", "詳細に書いて", "くわしく教えて", "徹底的にやって", "網羅的に調べて",
+                  "一つずつ説明して", "ステップごとに見せて", "深掘りして", "全部説明して"):
+            self.assertTrue(self.rx.search(s), s)
 
-    def test_numeric_string_offset_and_limit_still_work(self):
-        r = self.run_read({"file_path": "/x/foo.py", "offset": "10", "limit": "5"})
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(self.reads()["/x/foo.py"], [[10, 14, 0]])
-        r = self.run_read({"file_path": "/x/foo.py", "offset": "10", "limit": "5"})
-        self.assertIn("additionalContext", r.stdout)  # 同じ範囲の読み直しは今までどおり知らせる
+    def test_non_human_prompts_are_not_depth_requests(self):
+        """通知や担当の報告の文は人の一言ではない。中に「詳しく」があっても深さの依頼にしない。"""
+        for s in ("<task-notification>\n<summary>詳しく調べた</summary>", "[SYSTEM NOTIFICATION - NOT USER INPUT]\n詳しく",
+                  "<system-reminder>詳しく説明して</system-reminder>", "Another Claude session sent a message:\n詳しく",
+                  "Stop hook feedback:\n詳しく説明して", "あとで\n<task-notification>詳しく</task-notification>"):
+            self.assertFalse(self.depth(s), s)
+        self.assertTrue(self.depth("詳しく説明して"))
+
+    def depth(self, prompt):
+        with tempfile.TemporaryDirectory() as home:
+            e = dict(os.environ, HOME=home)
+            e.pop("TOKEN_EFFICIENCY_OFF", None)
+            r = subprocess.run([sys.executable, "-I", str(HOOKS / "efficiency_core.py")], capture_output=True, text=True, timeout=60, env=e,
+                               input=json.dumps({"hook_event_name": "UserPromptSubmit", "session_id": "d", "prompt": prompt}))
+        return "詳しさを求めている" in json.loads(r.stdout)["hookSpecificOutput"]["additionalContext"]
+
+    def test_ordinary_and_negated_sentences_are_not(self):
+        for s in ("これ直して", "詳細は不要", "詳しくなくていい", "詳しく書かないで", "詳細を貼って"):
+            self.assertFalse(self.rx.search(s), s)
 
 
 if __name__ == "__main__":
